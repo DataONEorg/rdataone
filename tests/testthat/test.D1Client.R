@@ -689,5 +689,136 @@ test_that("D1Client uploadDataPackage doesn't change the rightsHolder", {
     }
 })
 
+test_that("D1Client getDataPackage handles missing resourceMap and sends auth token", {
+  skip_if_not(exists("with_mocked_bindings", asNamespace("testthat")))
+  library(dataone)
+
+  cn <- new("CNode")
+  cn@identifier <- "urn:node:CN"
+  cn@endpoint <- "https://cn-stage.test.dataone.org/cn/v2"
+  cn@APIversion <- "v2"
+  cn@env <- "test"
+  cn@serviceUrls <- data.frame(
+    service = "query.solr",
+    Url = "https://cn-stage.test.dataone.org/cn/v2/query/solr/?",
+    stringsAsFactors = FALSE
+  )
+
+  mn <- new("MNode")
+  mn@identifier <- "urn:node:mnTestARCTIC"
+  mn@endpoint <- "https://test.arcticdata.io/metacat/d1/mn/v2"
+  mn@APIversion <- "v2"
+  mn@env <- "test"
+  mn@serviceUrls <- data.frame(
+    service = "query.solr",
+    Url = "https://test.arcticdata.io/metacat/d1/mn/v2/query/solr/",
+    stringsAsFactors = FALSE
+  )
+
+  d1c <- new("D1Client", cn = cn, mn = mn)
+
+  header <- base64enc::base64encode(charToRaw('{"alg":"RS256"}'))
+  issued <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+  payload <- base64enc::base64encode(charToRaw(sprintf(
+    '{"sub":"http://orcid.org/0000-0001-0000-0000","issuedAt":"%s","ttl":3600}',
+    issued
+  )))
+  token <- paste(header, payload, "sig", sep = ".")
+  oldToken <- getOption("dataone_test_token")
+  on.exit(options(dataone_test_token = oldToken), add = TRUE)
+  options(dataone_test_token = token)
+
+  # 1. Metadata object without a resourceMap field produces a clear error and sends the auth token
+  requests <- list()
+  mockGet <- function(url, ...) {
+    requests[[length(requests) + 1]] <<- list(url = url, dots = list(...))
+    if (grepl("cn-stage\\.test\\.dataone\\.org", url)) {
+      body <- '<response><result></result></response>'
+    } else {
+      body <- '<response><result><doc><str name="formatType">METADATA</str></doc></result></response>'
+    }
+    structure(
+      list(
+        url = url,
+        status_code = 200L,
+        headers = list("content-type" = "text/xml"),
+        content = charToRaw(body)
+      ),
+      class = "response"
+    )
+  }
+
+  testthat::with_mocked_bindings(
+    GET = mockGet,
+    .package = "dataone",
+    {
+      expect_error(
+        getDataPackage(d1c, "urn:uuid:5374d070-e834-4690-987f-d0d0789360b5"),
+        "resource map"
+      )
+    }
+  )
+
+  expect_equal(length(requests), 2)
+  for (req in requests) {
+    authHeaders <- unlist(lapply(req$dots, function(d) {
+      if (inherits(d, "request") && !is.null(d$headers)) d$headers else NULL
+    }))
+    expect_equal(unname(authHeaders["Authorization"]), paste("Bearer", token))
+  }
+
+  # 2. Data object without isDocumentedBy produces a clear error without issuing a second query
+  dataRequests <- 0L
+  testthat::with_mocked_bindings(
+    GET = function(url, ...) {
+      dataRequests <<- dataRequests + 1L
+      structure(
+        list(
+          url = url,
+          status_code = 200L,
+          headers = list("content-type" = "text/xml"),
+          content = charToRaw('<response><result><doc><str name="formatType">DATA</str></doc></result></response>')
+        ),
+        class = "response"
+      )
+    },
+    .package = "dataone",
+    {
+      expect_error(
+        getDataPackage(d1c, "urn:uuid:standalone-data"),
+        "metadata object|resource map"
+      )
+    }
+  )
+  expect_equal(dataRequests, 1L)
+
+  # 3. Data object whose metadata object lacks a resourceMap field produces a clear error
+  testthat::with_mocked_bindings(
+    GET = function(url, ...) {
+      if (grepl("standalone-data", url, fixed = TRUE)) {
+        body <- '<response><result><doc><str name="formatType">DATA</str><arr name="isDocumentedBy"><str>urn:uuid:meta-no-resmap</str></arr></doc></result></response>'
+      } else {
+        body <- '<response><result><doc><str name="id">urn:uuid:meta-no-resmap</str><str name="formatType">METADATA</str></doc></result></response>'
+      }
+      structure(
+        list(
+          url = url,
+          status_code = 200L,
+          headers = list("content-type" = "text/xml"),
+          content = charToRaw(body)
+        ),
+        class = "response"
+      )
+    },
+    .package = "dataone",
+    {
+      expect_error(
+        getDataPackage(d1c, "urn:uuid:standalone-data"),
+        "resource map"
+      )
+    }
+  )
+})
+
 
 
