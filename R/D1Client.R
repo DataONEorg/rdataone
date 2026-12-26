@@ -531,7 +531,11 @@ setMethod("getDataPackage", "D1Client", function(x, identifier, lazyLoad=FALSE, 
     stop(sprintf("Identifier %s not found on node %s or %s", identifier, x@cn@identifier, x@mn@identifier))
   }
   
+  nodeId <- if (length(node@identifier) > 0) node@identifier[[1]] else as.character(NA)
   formatType <- result[[1]]$formatType[[1]]
+  if (is.null(formatType) || length(formatType) == 0) {
+    stop(sprintf("Unable to determine formatType for identifier: %s on node %s", identifier, nodeId))
+  }
   # Check if we have the metadata object, and if not, then get it. If a data object pid was specified, then it is possible that
   # it can be contained in mulitple packages. 
   if(formatType == "METADATA") {
@@ -546,7 +550,7 @@ setMethod("getDataPackage", "D1Client", function(x, identifier, lazyLoad=FALSE, 
     queryParamList <- list(q=sprintf('resourceMap:\"%s\"', identifier), fq='formatType:METADATA+AND+-obsoletedBy:*', fl='id,documents')
     result <- query(node, queryParamList, as="list")
     if (length(result) == 0) {
-      stop(sprintf("Unable to find unobsoleted metadata object for identifier: %s on node %s", identifier, node@identifier))
+      stop(sprintf("Unable to find unobsoleted metadata object for identifier: %s on node %s", identifier, nodeId))
     }
     metadataPid <- unlist(result[[1]]$id)
     packageMembers <- unlist(result[[1]]$documents)
@@ -556,10 +560,13 @@ setMethod("getDataPackage", "D1Client", function(x, identifier, lazyLoad=FALSE, 
   } else {
     # This must be a package member, so get the metadata pid for the package
     metadataPid <- unlist(result[[1]]$isDocumentedBy)
+    if (is.null(metadataPid) || length(metadataPid) == 0 || all(is.na(metadataPid))) {
+      stop(sprintf("Unable to find metadata object for identifier: %s on node %s. This object may not be a member of a resource map.", identifier, nodeId))
+    }
     queryParamList <- list(q=sprintf('id:\"%s\"', metadataPid), fq='-obsoletedBy:*', fl='id,resourceMap,documents')
     result <- query(node, queryParamList, as="list")
     if (length(result) == 0) {
-        stop(sprintf("Unable to find metadata object for identifier: %s on node %s", identifier, node@identifier))
+        stop(sprintf("Unable to find metadata object for identifier: %s on node %s", identifier, nodeId))
     }
     packageMembers <- unlist(result[[1]]$documents)
     if (length(packageMembers) == 0) {
@@ -567,6 +574,10 @@ setMethod("getDataPackage", "D1Client", function(x, identifier, lazyLoad=FALSE, 
     }
     
     resmapId <- unlist(result[[1]]$resourceMap)
+  }
+
+  if (is.null(resmapId) || length(resmapId) == 0 || all(is.na(resmapId)) || !any(nzchar(resmapId))) {
+    stop(sprintf("Unable to find a resource map for identifier: %s on node %s. This object may not be a member of a resource map.", identifier, nodeId))
   }
   
   # The Solr index can contain multiple resource maps that refer to our metadata object. There should be only
